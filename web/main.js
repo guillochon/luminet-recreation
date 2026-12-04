@@ -1,9 +1,11 @@
 import { isco, horizon, fluxTable, toBL, fromBL, cameraFrame } from './physics.js';
+import { Binary, cameraTetrad } from './binary.js';
 
 // ---------------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------------
 const S = {
+  scene: 'single',        // 'single' (one Kerr hole) or 'binary' (two holes in orbit)
   mode: 'ink',            // 'ink' or 'glow'
   spin: 0,
   autoRin: true,
@@ -28,17 +30,33 @@ const S = {
   renderScale: 1,         // render pixels per CSS pixel
   step: 0.03,             // ray step, in radians of orbital angle
   cellFactor: 1.0,        // dot-grid cell size / Poisson-disk spacing
+  // the binary (as merger.py): separation in M, m2/m1, spins chi = a/m, tilts from the
+  // orbital axis and azimuths in the orbital plane (degrees)
+  separation: 12,
+  massRatio: 1,
+  spin1: 0, spin2: 0,
+  tilt1: 0, tilt2: 0,
+  az1: 0, az2: 0,
+  binStep: 0.04,          // binary ray step, as a fraction of the distance to the nearer hole
+  binScale: 0.5,          // binary render pixels per CSS pixel (its rays cost far more)
 };
 const PAPER = [0x22 / 255, 0x1f / 255, 0x1b / 255];
 const INK = [0xec / 255, 0xe7 / 255, 0xcf / 255];
 
+const BIN0 = { massRatio: 1, spin1: 0, spin2: 0, tilt1: 0, tilt2: 0, az1: 0, az2: 0, autoRin: true };
 const PRESETS = {
-  'Luminet 1979': { spin: 0, autoRin: true },
-  'Spinning (a = 0.9)': { spin: 0.9, autoRin: true },
-  'Maximal spin (a = 0.998)': { spin: 0.998, autoRin: true },
-  'Retrograde (a = -0.9)': { spin: -0.9, autoRin: true },
-  'Truncated disk (r_in = 14M)': { spin: 0, autoRin: false, rIn: 14 },
+  'Luminet 1979': { scene: 'single', spin: 0, autoRin: true },
+  'Spinning (a = 0.9)': { scene: 'single', spin: 0.9, autoRin: true },
+  'Maximal spin (a = 0.998)': { scene: 'single', spin: 0.998, autoRin: true },
+  'Retrograde (a = -0.9)': { scene: 'single', spin: -0.9, autoRin: true },
+  'Truncated disk (r_in = 14M)': { scene: 'single', spin: 0, autoRin: false, rIn: 14 },
+  'Binary: separated (d = 12M)': { scene: 'binary', ...BIN0, separation: 12 },
+  'Binary: touching (d = 2M)': { scene: 'binary', ...BIN0, separation: 2 },
+  'Binary: unequal (q = 0.3)': { scene: 'binary', ...BIN0, separation: 8, massRatio: 0.3 },
+  'Binary: spinning (χ = 0.9)': { scene: 'binary', ...BIN0, separation: 6, spin1: 0.9, spin2: 0.9 },
+  'Binary: precessing spins': { scene: 'binary', ...BIN0, separation: 8, spin1: 0.9, spin2: 0.9, tilt1: 60, tilt2: 120, az2: 90 },
 };
+const binary_ = () => S.scene === 'binary';
 
 // ---------------------------------------------------------------------------------
 // Camera: free flight. Position and axes are kept in Cartesian coordinates around the
@@ -73,7 +91,7 @@ function level() {
 }
 function resetView() {
   // Luminet's viewpoint: 10 degrees above the disk, approaching side on the left
-  cam.pos = fromBL(70, Math.cos(80 * Math.PI / 180), Math.PI, S.spin);
+  cam.pos = fromBL(70, Math.cos(80 * Math.PI / 180), Math.PI, binary_() ? 0 : S.spin);
   cam.vel = [0, 0, 0];
   if (rows.length) setSetting('fov', 50);
   lookAtHole();
@@ -81,6 +99,25 @@ function resetView() {
 }
 function minRadius() {
   return horizon(S.spin) * 1.02 + 0.03;
+}
+
+// The binary, rebuilt when its parameters change
+let bin = null;
+function getBinary() {
+  if (!bin) bin = new Binary({ separation: S.separation, massRatio: S.massRatio, spins: [S.spin1, S.spin2],
+                               tilts: [S.tilt1, S.tilt2], azimuths: [S.az1, S.az2] });
+  return bin;
+}
+// the holes' positions now, with the distance from the camera to the nearer horizon (2m)
+function holeGap(pos) {
+  const b = getBinary();
+  let gap = Infinity, near = 0, X = [0, 0, 0];
+  for (const i of [0, 1]) {
+    const s = b.state(i, diskTime);
+    const g = Math.hypot(...sub(pos, s.X)) - 2 * b.m[i];
+    if (g < gap) { gap = g; near = i; X = s.X; }
+  }
+  return { gap, near, X, m: b.m[near] };
 }
 
 // ---------------------------------------------------------------------------------
@@ -164,8 +201,8 @@ document.addEventListener('keyup', e => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
 function updateCamera(dt) {
-  const a = S.spin;
-  const { r } = toBL(cam.pos, a);
+  const a = binary_() ? 0 : S.spin;
+  const r = binary_() ? holeGap(cam.pos).gap + horizon(0) : toBL(cam.pos, a).r;
   const right = cross(cam.fwd, cam.up);
   const k = c => keys.has(c) ? 1 : 0;
   const fwd = k('KeyW') - k('KeyS') + pinchMove * 20;
@@ -190,6 +227,17 @@ function updateCamera(dt) {
     markTrace();
   } else {
     cam.vel = [0, 0, 0];
+  }
+  if (binary_()) {
+    // stay outside both holes (they move, so they may push the camera)
+    const h = holeGap(cam.pos), rmin = 2.5 * h.m + 0.05;
+    if (h.gap + 2 * h.m < rmin) {
+      const d = sub(cam.pos, h.X), l = Math.hypot(...d);
+      cam.pos = add(h.X, mul(l > 1e-9 ? d : [0, 0, 1], rmin / Math.max(l, 1e-9)));
+      cam.vel = [0, 0, 0];
+      markTrace();
+    }
+    return;
   }
   const bl = toBL(cam.pos, a);
   const rmin = minRadius();
@@ -230,8 +278,8 @@ async function init() {
   format = navigator.gpu.getPreferredCanvasFormat();
   ctx.configure({ device, format, alphaMode: 'opaque' });
 
-  const [common, trace, resolve, shade] = await Promise.all(
-    ['common.wgsl', 'trace.wgsl', 'resolve.wgsl', 'shade.wgsl'].map(loadText));
+  const [common, trace, resolve, shade, binTrace] = await Promise.all(
+    ['common.wgsl', 'trace.wgsl', 'resolve.wgsl', 'shade.wgsl', 'binary.wgsl'].map(loadText));
   const mod = async (code, label) => {
     const m = device.createShaderModule({ code: common + '\n' + code, label });
     const info = await m.getCompilationInfo();
@@ -239,8 +287,10 @@ async function init() {
     if (errs.length) throw new Error(`${label}: ` + errs.map(x => `line ${x.lineNum - common.split('\n').length}: ${x.message}`).join('\n'));
     return m;
   };
-  const [mTrace, mResolve, mShade] = await Promise.all([mod(trace, 'trace'), mod(resolve, 'resolve'), mod(shade, 'shade')]);
+  const [mTrace, mResolve, mShade, mBin] = await Promise.all([mod(trace, 'trace'), mod(resolve, 'resolve'),
+                                                             mod(shade, 'shade'), mod(binTrace, 'binary')]);
   pipes.trace = device.createComputePipeline({ layout: 'auto', compute: { module: mTrace, entryPoint: 'trace' } });
+  pipes.binary = device.createComputePipeline({ layout: 'auto', compute: { module: mBin, entryPoint: 'trace_binary' } });
   pipes.resolve = device.createComputePipeline({ layout: 'auto', compute: { module: mResolve, entryPoint: 'resolve' } });
   pipes.shade = device.createRenderPipeline({
     layout: 'auto',
@@ -253,6 +303,8 @@ async function init() {
   bufs.lut = device.createBuffer({ size: LUT_N * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   bufs.hist = device.createBuffer({ size: 257 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   bufs.expo = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  bufs.bin = device.createBuffer({ size: BIN_VECS * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  bufs.track = device.createBuffer({ size: 7 * 16 * 2, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   groups.resolve = device.createBindGroup({
     layout: pipes.resolve.getBindGroupLayout(0),
     entries: [{ binding: 0, resource: { buffer: bufs.uni } }, { binding: 1, resource: { buffer: bufs.hist } },
@@ -260,9 +312,20 @@ async function init() {
   });
 }
 
+function makeBinaryGroup() {
+  groups.binary = device.createBindGroup({
+    layout: pipes.binary.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: bufs.uni } }, { binding: 1, resource: { buffer: bufs.lut } },
+              { binding: 2, resource: { buffer: bufs.out0 } }, { binding: 3, resource: { buffer: bufs.out1 } },
+              { binding: 4, resource: { buffer: bufs.hist } }, { binding: 5, resource: { buffer: bufs.bin } },
+              { binding: 6, resource: { buffer: bufs.track } }],
+  });
+}
+
 function resize() {
-  let w = Math.max(1, Math.round(canvas.clientWidth * S.renderScale));
-  let h = Math.max(1, Math.round(canvas.clientHeight * S.renderScale));
+  const scale = binary_() ? S.binScale : S.renderScale;
+  let w = Math.max(1, Math.round(canvas.clientWidth * scale));
+  let h = Math.max(1, Math.round(canvas.clientHeight * scale));
   const maxPx = Math.floor(device.limits.maxStorageBufferBindingSize / 16);
   if (w * h > maxPx) { const f = Math.sqrt(maxPx / (w * h)); w = Math.floor(w * f); h = Math.floor(h * f); }
   if (w === W && h === H) return;
@@ -282,20 +345,70 @@ function resize() {
     entries: [{ binding: 0, resource: { buffer: bufs.uni } }, { binding: 1, resource: { buffer: bufs.out0 } },
               { binding: 2, resource: { buffer: bufs.out1 } }, { binding: 3, resource: { buffer: bufs.expo } }],
   });
+  makeBinaryGroup();
   traceDirty = true;
 }
 
+// the binary's holes reach out to this radius (orbit plus horizon)
+function binaryReach() {
+  const q = S.massRatio;
+  return Math.max(S.separation * q, S.separation) / (1 + q) + 2 / (1 + q);
+}
 function diskRin() {
+  if (binary_()) {
+    // as merger.py's 'separated' preset: tides clear the disk out to 1.5x the separation
+    return S.autoRin ? Math.max(6, 1.5 * S.separation) : Math.max(S.rIn, binaryReach() + 0.05);
+  }
   return S.autoRin ? isco(S.spin) : Math.max(S.rIn, isco(S.spin));
 }
 
 let diskTime = 0;
 let expoBlend = 1;
 const uni = new Float32Array(17 * 4);
+const BIN_VECS = 11;
+const binUni = new Float32Array(BIN_VECS * 4);
+let trackRange = null;            // absolute times the uploaded precession table covers
+
+// The binary's uniforms: holes, camera frame, and (with tilted spins) the precession track
+function writeBinary() {
+  const b = getBinary();
+  const t = diskTime;
+  const T = cameraTetrad(b, t, cam.pos, cam.fwd, cam.up, S.beta);
+  const R = Math.hypot(...cam.pos);
+  const rOut = Math.max(S.rOut, diskRin() * 1.01);
+  let tab = [0, 1, 2, 0];
+  if (!b.helical) {
+    const back = R + 1.2 * rOut + 300;           // the longest light travel time a ray can need
+    if (!trackRange || t + 5 > trackRange[1] || t - back < trackRange[0]) {
+      const tb = b.table(t - back - 100, t + 400);
+      const bytes = tb.data.byteLength;
+      if (bytes > bufs.track.size) {
+        bufs.track.destroy();
+        bufs.track = device.createBuffer({ size: bytes * 1.5, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+        makeBinaryGroup();
+      }
+      device.queue.writeBuffer(bufs.track, 0, tb.data);
+      trackRange = [tb.t0, tb.t0 + (tb.n - 1) * tb.dt, tb.dt, tb.n];
+    }
+    tab = [trackRange[0] - t, trackRange[2], trackRange[3], 0];
+  }
+  const psi = b.omega * t;
+  binUni.set([
+    b.m[0], b.m[1], b.radius[0], b.radius[1],
+    b.omega, psi - 2 * Math.PI * Math.floor(psi / (2 * Math.PI)), b.helical ? 1 : 0, Math.max(1.3 * R, 40),
+    ...b.a[0], 0, ...b.a[1], 0,
+    ...cam.pos, 0,
+    ...T.u, ...T.f, ...T.r, ...T.up,
+    S.binStep, 2500, 0, 0,
+    ...tab,
+  ]);
+  device.queue.writeBuffer(bufs.bin, 0, binUni);
+}
 
 function writeUniforms(dt) {
-  const a = S.spin;
-  const f = cameraFrame(cam.pos, a);
+  const a = binary_() ? 0 : S.spin;
+  // (the single-hole camera frame; in the binary only the disk and drawing fields are used)
+  const f = binary_() ? cameraFrame([70, 0, 0], 0) : cameraFrame(cam.pos, a);
   const right = cross(cam.fwd, cam.up);
   const loc = v => [dot(v, f.er), dot(v, f.eth), dot(v, f.eph), 0];
   const rIn = diskRin(), rOut = Math.max(S.rOut, rIn * 1.01);
@@ -336,18 +449,21 @@ function frame(now) {
   if (!S.paused) diskTime += dt * S.timeRate;
   if (fluxDirty) {
     const rIn = diskRin();
-    device.queue.writeBuffer(bufs.lut, 0, fluxTable({ spin: S.spin, rIn, rOut: Math.max(S.rOut, rIn * 1.01), sharpEdge: S.sharpEdge }, LUT_N));
+    device.queue.writeBuffer(bufs.lut, 0, fluxTable({ spin: binary_() ? 0 : S.spin, rIn, rOut: Math.max(S.rOut, rIn * 1.01), sharpEdge: S.sharpEdge }, LUT_N));
     fluxDirty = false;
     traceDirty = true;
   }
   expoBlend = frames < 2 ? 1 : 1 - Math.exp(-dt / 0.3);
   writeUniforms(dt);
+  // the binary's spacetime changes with time, so it is traced again every frame
+  if (binary_() && !S.paused && S.timeRate > 0) traceDirty = true;
   const enc = device.createCommandEncoder();
   if (traceDirty || window.luminet.forceTrace) {
+    if (binary_()) writeBinary();
     enc.clearBuffer(bufs.hist);
     const pass = enc.beginComputePass();
-    pass.setPipeline(pipes.trace);
-    pass.setBindGroup(0, groups.trace);
+    pass.setPipeline(binary_() ? pipes.binary : pipes.trace);
+    pass.setBindGroup(0, binary_() ? groups.binary : groups.trace);
     pass.dispatchWorkgroups(Math.ceil(W / 8), Math.ceil(H / 8));
     pass.end();
     traceDirty = false;
@@ -379,9 +495,11 @@ function frame(now) {
 // ---------------------------------------------------------------------------------
 const hud = document.getElementById('hud');
 function updateHud() {
-  const { r, cth } = toBL(cam.pos, S.spin);
+  const { r, cth } = toBL(cam.pos, binary_() ? 0 : S.spin);
   const speed = Math.hypot(...cam.vel);
-  hud.textContent =
+  const near = binary_() ? `nearer hole ${(holeGap(cam.pos).gap).toFixed(1)} M from its horizon
+` : '';
+  hud.textContent = near +
     `r ${r.toFixed(r < 10 ? 2 : 1)} M   ` +
     `${(Math.acos(cth) * 180 / Math.PI).toFixed(1)}° from axis   ` +
     `height ${(cam.pos[2]).toFixed(1)} M\n` +
@@ -389,12 +507,23 @@ function updateHud() {
     `fov ${S.fov.toFixed(0)}°   ${W}×${H}   ${fpsAvg.toFixed(0)} fps`;
 }
 
+const single = () => !binary_();
+const deg = v => v.toFixed(0) + '°';
 const controls = [
   { section: 'Black hole' },
   { key: 'preset', label: 'Preset', type: 'select', options: Object.keys(PRESETS) },
-  { key: 'spin', label: 'Spin a/M', min: -0.998, max: 0.998, step: 0.001, fmt: v => v.toFixed(3), flux: true },
-  { key: 'autoRin', label: 'Inner edge at ISCO', type: 'check', flux: true },
-  { key: 'rIn', label: 'Inner edge (M)', min: 1.2, max: 30, step: 0.1, fmt: v => v.toFixed(1), flux: true, show: () => !S.autoRin },
+  { key: 'scene', label: 'Scene', type: 'select', options: ['single', 'binary'], flux: true },
+  { key: 'spin', label: 'Spin a/M', min: -0.998, max: 0.998, step: 0.001, fmt: v => v.toFixed(3), flux: true, show: single },
+  { key: 'separation', label: 'Separation (M)', min: 2, max: 30, step: 0.1, fmt: v => v.toFixed(1), flux: true, binary: true, show: binary_ },
+  { key: 'massRatio', label: 'Mass ratio m₂/m₁', min: 0.05, max: 1, step: 0.01, fmt: v => v.toFixed(2), flux: true, binary: true, show: binary_ },
+  { key: 'spin1', label: 'Spin χ₁ (heavier)', min: -0.99, max: 0.99, step: 0.01, fmt: v => v.toFixed(2), binary: true, show: binary_ },
+  { key: 'spin2', label: 'Spin χ₂ (lighter)', min: -0.99, max: 0.99, step: 0.01, fmt: v => v.toFixed(2), binary: true, show: binary_ },
+  { key: 'tilt1', label: 'Tilt of spin 1', min: 0, max: 180, step: 1, fmt: deg, binary: true, show: binary_ },
+  { key: 'az1', label: 'Azimuth of spin 1', min: 0, max: 360, step: 1, fmt: deg, binary: true, show: () => binary_() && S.tilt1 > 0 },
+  { key: 'tilt2', label: 'Tilt of spin 2', min: 0, max: 180, step: 1, fmt: deg, binary: true, show: binary_ },
+  { key: 'az2', label: 'Azimuth of spin 2', min: 0, max: 360, step: 1, fmt: deg, binary: true, show: () => binary_() && S.tilt2 > 0 },
+  { key: 'autoRin', label: 'Automatic inner edge', type: 'check', flux: true },
+  { key: 'rIn', label: 'Inner edge (M)', min: 1.2, max: 60, step: 0.1, fmt: v => v.toFixed(1), flux: true, show: () => !S.autoRin },
   { key: 'rOut', label: 'Outer edge (M)', min: 10, max: 1000, step: 1, log: true, fmt: v => v.toFixed(0), flux: true },
   { key: 'sharpEdge', label: 'Sharp inner edge (Luminet)', type: 'check', flux: true },
   { section: 'Camera' },
@@ -414,8 +543,10 @@ const controls = [
   { key: 'stars', label: 'Background stars', type: 'check' },
   { key: 'texture', label: 'Paper texture', min: 0, max: 2, step: 0.05, fmt: v => v.toFixed(2), show: () => S.mode === 'ink' },
   { section: 'Quality' },
-  { key: 'renderScale', label: 'Resolution', min: 0.25, max: 2, step: 0.05, fmt: v => '×' + v.toFixed(2) },
-  { key: 'step', label: 'Ray step', min: 0.005, max: 0.08, step: 0.005, fmt: v => v.toFixed(3), trace: true },
+  { key: 'renderScale', label: 'Resolution', min: 0.25, max: 2, step: 0.05, fmt: v => '×' + v.toFixed(2), show: single },
+  { key: 'binScale', label: 'Resolution', min: 0.1, max: 2, step: 0.05, fmt: v => '×' + v.toFixed(2), show: binary_ },
+  { key: 'step', label: 'Ray step', min: 0.005, max: 0.08, step: 0.005, fmt: v => v.toFixed(3), trace: true, show: single },
+  { key: 'binStep', label: 'Ray step', min: 0.01, max: 0.1, step: 0.005, fmt: v => v.toFixed(3), trace: true, show: binary_ },
 ];
 
 const panel = document.getElementById('controls');
@@ -470,7 +601,8 @@ function setSetting(key, value) {
   S[key] = value;
   const c = controls.find(x => x.key === key);
   if (c?.flux || key === 'spin') fluxDirty = true;
-  if (c?.trace || key === 'renderScale') traceDirty = true;
+  if (c?.trace || key === 'renderScale' || key === 'binScale' || key === 'scene') traceDirty = true;
+  if (c?.binary || key === 'scene') { bin = null; trackRange = null; traceDirty = true; }
   if (key === 'spin') {
     const { r, cth, phi } = toBL(cam.pos, value);
     if (r < minRadius()) cam.pos = fromBL(minRadius(), cth, phi, value);
@@ -485,9 +617,12 @@ function currentPreset() {
   return '';
 }
 function applyPreset(name) {
+  const was = S.scene;
   for (const [k, v] of Object.entries(PRESETS[name])) S[k] = v;
   fluxDirty = true;
+  bin = null; trackRange = null;
   setSetting('spin', S.spin);
+  if (S.scene !== was) resetView();
 }
 
 const help = document.getElementById('help');
@@ -506,9 +641,27 @@ function showError(msg) {
 
 // for testing from the console: read the traced buffer back
 window.luminet = {
-  S, cam, setSetting, resetView, lookAtHole,
+  S, cam, setSetting, resetView, lookAtHole, applyPreset, getBinary, cameraTetrad,
+  get diskTime() { return diskTime; }, set diskTime(v) { diskTime = v; trackRange = null; traceDirty = true; },
+  get binUni() { return binUni; },
   get device() { return device; },
   get fps() { return fpsAvg; },
+  // milliseconds per trace pass (GPU work, waited for), averaged over n passes
+  async timeTrace(n = 5) {
+    await device.queue.onSubmittedWorkDone();
+    const t0 = performance.now();
+    for (let i = 0; i < n; i++) {
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(binary_() ? pipes.binary : pipes.trace);
+      pass.setBindGroup(0, binary_() ? groups.binary : groups.trace);
+      pass.dispatchWorkgroups(Math.ceil(W / 8), Math.ceil(H / 8));
+      pass.end();
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+    }
+    return { ms: (performance.now() - t0) / n, W, H };
+  },
   async readTrace() {
     const n = W * H * 16;
     const rb = device.createBuffer({ size: n * 2, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
