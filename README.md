@@ -83,6 +83,16 @@ This writes `flyby.mp4`: a 24-second, 60 fps video in which the camera flies pas
 - **Checks.** A motionless camera placed far away reproduces the stills' ray tracer. Over the whole orbit, the camera's 4-velocity stays normalized to 1 within 10⁻⁷.
 - **Previews.** `--frames 0.5` saves single frames as PNGs, at fractions of the flight (0.5 is closest approach). `--range 0.45 0.55` renders only part of the flight.
 
+### Interactive version (WebGPU)
+
+**[guillochon.github.io/luminet](https://guillochon.github.io/luminet/)**: fly anywhere around the hole (WASD and mouse look), with the picture ray traced live in the browser. The source is in [`web/`](web); run it locally with `python -m http.server --directory web` and open `http://localhost:8000`. It needs a browser with WebGPU (Chrome, Edge or Safari, or Firefox on Windows).
+
+- **Same tracer as the fly-by.** Each pixel's ray is traced back through the Kerr geometry with the scheme of `flyby.py`, in Mino time, with the angular motion on the unit sphere so the poles are harmless. It runs in 32-bit floats on the GPU. Against `flyby.py` at spin 0.9 from 18M, all 400 sampled pixels show the same thing (direct disk, sky or hole). Disk radius agrees to 1.5×10⁻⁴, azimuth to 4×10⁻⁴ rad and brightness to 5×10⁻⁴.
+- **The camera.** The camera is at rest in the local zero-angular-momentum frame. This works everywhere outside the horizon, including inside the ergosphere and on the spin axis. It can also be boosted along the view (`Camera velocity`), for aberration and Doppler shift. Momenta are measured in the camera's own energy, so rays whose energy at infinity is zero or negative, which only happens inside the ergosphere, are traced correctly too.
+- **Ink dots on the disk.** The dots sit on the gas, on a hierarchy of grids in (ln r, φ). Each finer level keeps every dot of the coarser one and adds new ones between them. The brightness picks a fractional level, which sets the local spacing as in the stills (spacing ∝ 1/√density). When the camera moves, dots fade in and out by rank instead of jumping. The disk turns at the Keplerian rate. Differential rotation shears any pattern, so each radius band crossfades between two copies of its dots, laid down at different times.
+- **Exposure.** It follows Luminet's rule, `auto_exposure` as in the stills. The camera can see the disk from angles where his contrast would wash out, such as face-on. There, `Auto contrast` raises `dot_gamma` until the 90th-percentile disk pixel is no denser than in his view.
+- **Not included.** The hand-inked dotted line and fan of the inner ring are approximated by inking the secondary image at a minimum density (`Bold inner ring`). The binary holes are not included.
+
 ## How it works
 
 ### 1. Physics (from the paper)

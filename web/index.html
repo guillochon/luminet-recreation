@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luminet's black hole, in flight</title>
+<meta name="description" content="Fly around a black hole drawn the way Jean-Pierre Luminet inked it in 1979, ray traced live through the Kerr geometry with WebGPU.">
+<style>
+  :root { --paper: #221f1b; --ink: #ece7cf; --dim: #9d9786; }
+  html, body { margin: 0; height: 100%; background: #000; color: var(--ink); overflow: hidden;
+    font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: crosshair; touch-action: none; }
+  .panel { position: fixed; background: rgba(20, 18, 15, 0.82); border: 1px solid rgba(236, 231, 207, 0.14);
+    border-radius: 8px; backdrop-filter: blur(6px); }
+  #side { top: 12px; right: 12px; width: 290px; max-height: calc(100vh - 24px); display: flex; flex-direction: column; }
+  #side header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid rgba(236, 231, 207, 0.1); }
+  #side header h1 { font-size: 14px; font-weight: 600; margin: 0; flex: 1; letter-spacing: 0.02em; }
+  #controls { overflow-y: auto; padding: 4px 12px 12px; }
+  body.panel-closed #controls, body.panel-closed #buttons { display: none; }
+  body.hide-ui .panel { display: none !important; }
+  h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); margin: 14px 0 6px; font-weight: 600; }
+  .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; margin: 6px 0; }
+  .row input[type=range] { grid-column: 1 / 2; width: 100%; accent-color: var(--ink); }
+  .row output { font-variant-numeric: tabular-nums; color: var(--dim); min-width: 46px; text-align: right; }
+  .row span { grid-column: 1 / -1; }
+  .row:has(input[type=checkbox]) span, .row:has(select) span { grid-column: 1 / 2; }
+  select, button { background: #2e2a24; color: var(--ink); border: 1px solid rgba(236, 231, 207, 0.2); border-radius: 5px; padding: 3px 6px; font: inherit; }
+  button { cursor: pointer; }
+  button:hover, select:hover { border-color: rgba(236, 231, 207, 0.45); }
+  #buttons { display: flex; gap: 6px; padding: 10px 12px 0; }
+  #buttons button { flex: 1; }
+  #hud { left: 12px; bottom: 12px; padding: 7px 10px; white-space: pre; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--dim); pointer-events: none; }
+  #help { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(460px, calc(100vw - 40px)); padding: 18px 22px; }
+  #help h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
+  #help p { margin: 6px 0; color: #d5d0bb; }
+  #help table { border-collapse: collapse; margin: 10px 0; width: 100%; }
+  #help td { padding: 2px 6px 2px 0; vertical-align: top; }
+  #help td:first-child { white-space: nowrap; color: var(--ink); font-weight: 600; }
+  #help td:last-child { color: #c9c3ad; }
+  kbd { font: 11px ui-monospace, Menlo, Consolas, monospace; border: 1px solid rgba(236, 231, 207, 0.3); border-radius: 3px; padding: 0 4px; }
+  #help-close { margin-top: 8px; width: 100%; padding: 7px; }
+  #error { left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 18px 22px; width: min(460px, calc(100vw - 40px)); white-space: pre-wrap; }
+  .hidden { display: none !important; }
+  a { color: var(--ink); }
+  @media (max-width: 640px) { #side { width: calc(100vw - 24px); max-height: 50vh; } }
+</style>
+</head>
+<body class="panel-closed">
+<canvas id="view"></canvas>
+
+<div id="side" class="panel">
+  <header>
+    <h1>Luminet's black hole</h1>
+    <button id="toggle-panel" title="Show or hide the settings">Settings</button>
+  </header>
+  <div id="buttons">
+    <button id="btn-reset" title="Back to Luminet's viewpoint (Home)">Reset view</button>
+    <button id="btn-look" title="Turn toward the hole (H)">Look at hole</button>
+  </div>
+  <div id="controls"></div>
+</div>
+
+<div id="hud" class="panel"></div>
+
+<div id="help" class="panel">
+  <h2>Fly around Luminet's black hole</h2>
+  <p>In 1979 Jean-Pierre Luminet computed the first image of a black hole with a glowing disk and inked it by hand, dot by dot. This is that drawing, ray traced live through the geometry of a (possibly spinning) black hole, from wherever you fly.</p>
+  <table>
+    <tr><td>Click, then mouse</td><td>Look around (<kbd>Esc</kbd> frees the mouse; or drag)</td></tr>
+    <tr><td><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></td><td>Fly forward, left, back, right</td></tr>
+    <tr><td><kbd>R</kbd>/<kbd>Space</kbd>, <kbd>F</kbd>/<kbd>C</kbd></td><td>Up, down</td></tr>
+    <tr><td><kbd>Q</kbd> <kbd>E</kbd></td><td>Roll</td></tr>
+    <tr><td><kbd>Shift</kbd>, <kbd>[</kbd> <kbd>]</kbd></td><td>Fly faster; slower or faster speed</td></tr>
+    <tr><td>Wheel</td><td>Zoom (field of view)</td></tr>
+    <tr><td><kbd>H</kbd>, <kbd>L</kbd>, <kbd>Home</kbd></td><td>Look at the hole; level; back to the start</td></tr>
+    <tr><td><kbd>M</kbd>, <kbd>P</kbd>, <kbd>Tab</kbd></td><td>Ink or glow; pause the disk; hide the panels</td></tr>
+  </table>
+  <p>Speed scales with your distance from the horizon. <kbd>?</kbd> shows this again.</p>
+  <button id="help-close">Start</button>
+</div>
+
+<div id="error" class="panel hidden"></div>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>
