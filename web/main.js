@@ -433,11 +433,11 @@ function buildControls() {
     let input, out;
     if (c.type === 'select') {
       input = document.createElement('select');
-      if (c.key === 'preset') input.appendChild(new Option('—', ''));
+      if (c.key === 'preset') input.appendChild(new Option('Custom', ''));
       for (const o of c.options) input.appendChild(new Option(o, o));
-      input.value = c.key === 'preset' ? '' : S[c.key];
+      input.value = c.key === 'preset' ? currentPreset() : S[c.key];
       input.addEventListener('change', () => {
-        if (c.key === 'preset') { if (input.value) applyPreset(input.value); input.value = ''; }
+        if (c.key === 'preset') { if (input.value) applyPreset(input.value); else syncControls(); }
         else setSetting(c.key, input.value);
       });
     } else if (c.type === 'check') {
@@ -453,7 +453,7 @@ function buildControls() {
       c.sync = () => { input.value = toS(S[c.key]); out.textContent = c.fmt(S[c.key]); };
       row.appendChild(input); row.appendChild(out);
     }
-    if (!c.sync) c.sync = () => { if (c.type === 'check') input.checked = S[c.key]; else if (c.key !== 'preset') input.value = S[c.key]; };
+    if (!c.sync) c.sync = () => { if (c.type === 'check') input.checked = S[c.key]; else input.value = c.key === 'preset' ? currentPreset() : S[c.key]; };
     if (c.type) row.appendChild(input);
     panel.appendChild(row);
     rows.push({ c, row });
@@ -476,6 +476,13 @@ function setSetting(key, value) {
     if (r < minRadius()) cam.pos = fromBL(minRadius(), cth, phi, value);
   }
   syncControls();
+}
+// the preset the current settings match, or '' (shown as Custom)
+function currentPreset() {
+  for (const [name, p] of Object.entries(PRESETS)) {
+    if (Object.entries(p).every(([k, v]) => S[k] === v)) return name;
+  }
+  return '';
 }
 function applyPreset(name) {
   for (const [k, v] of Object.entries(PRESETS[name])) S[k] = v;
